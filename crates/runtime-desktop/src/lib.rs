@@ -804,6 +804,20 @@ impl Platform for Desktop {
                   name: name.to_owned(),
                }
             },
+            // A blocking hook's commands get far less than the usual timeout.
+            client_commands::Error::Timeout
+               if phoenix_runtime::discord::command_deadline().is_some() =>
+            {
+               DiscordError::Command {
+                  name:    name.to_owned(),
+                  message: "no answer in the time a blocking hook allows".to_owned(),
+               }
+            },
+            client_commands::Error::Timeout => {
+               DiscordError::Timeout {
+                  path: name.to_owned(),
+               }
+            },
             client_commands::Error::Reply => {
                DiscordError::Command {
                   name:    name.to_owned(),

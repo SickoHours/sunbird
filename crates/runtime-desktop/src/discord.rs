@@ -60,6 +60,12 @@ use serde::Deserialize;
 
 mod outgoing;
 
+pub use outgoing::{
+   enter_runtime,
+   on_runtime_thread,
+   runtime_ready,
+};
+
 use crate::{
    client_commands::{
       self,

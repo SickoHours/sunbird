@@ -78,6 +78,28 @@ pub enum DiscordError {
    Command { name: String, message: String },
 }
 
+thread_local! {
+   /// When commands this thread runs must have answered, when a caller set
+   /// a deadline.
+   static COMMAND_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `work` with every command it runs on this thread answering by
+/// `deadline` or failing, waits included: for a plugin hook that one of
+/// Discord's own threads waits on.
+pub fn with_command_deadline<R>(deadline: Instant, work: impl FnOnce() -> R) -> R {
+   let before = COMMAND_DEADLINE.replace(Some(deadline));
+   let result = work();
+   COMMAND_DEADLINE.set(before);
+   result
+}
+
+/// The deadline [`with_command_deadline`] set on this thread, if any.
+#[must_use]
+pub fn command_deadline() -> Option<Instant> {
+   COMMAND_DEADLINE.get()
+}
+
 /// libdiscord's named command `name` with `args` (a JSON object), through
 /// the client's own command runner. Returns the command's `ok` value as JSON.
 pub fn command(name: &str, args: &str) -> Result<String, DiscordError> {

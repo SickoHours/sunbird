@@ -2,25 +2,44 @@
 //! `{"type": name, ...args}` JSON request in, a JSON reply out, through the
 //! client's own command runner.
 //!
-//! Only commands that finish on their first poll run: the rest await
-//! Discord's async runtime, which is not ours to drive, so they come back as
-//! [`Error::Pending`] instead.
+//! Commands run on one Sunbird thread that has entered Discord's Tokio
+//! runtime, as plugin HTTP requests do (`discord/outgoing.rs`), and are
+//! polled with a real waker until they answer or [`COMMAND_TIMEOUT`] passes.
+//! On Discord's own threads, for the chat bar's Reply on the UI thread, and
+//! for the `get_state` that tells which account a client is, a command is
+//! polled once in place and comes back as
+//! [`Error::Pending`] when it would have to wait. Anywhere else a command is
+//! never polled outside Discord's runtime: one that spawns a task there takes
+//! Discord down, so without the command thread it is refused.
 
 use std::{
+   cell::Cell,
    ffi::c_void,
+   mem::MaybeUninit,
    sync::{
+      Arc,
       Mutex,
       OnceLock,
       PoisonError,
       atomic::{
+         AtomicBool,
          AtomicUsize,
          Ordering,
+      },
+      mpsc::{
+         self,
+         Receiver,
+         RecvTimeoutError,
+         Sender,
+         SyncSender,
       },
    },
    task::{
       Context,
+      Wake,
       Waker,
    },
+   thread,
    time::{
       Duration,
       Instant,
@@ -47,12 +66,12 @@ struct FutureVtable {
 }
 
 /// `Poll<Vec<u8>>`: the reply's `{cap, ptr, len}`, `cap` all ones while
-/// pending.
+/// pending, when only `cap` is written.
 #[repr(C)]
 struct RawPoll {
    cap: usize,
-   ptr: *mut u8,
-   len: usize,
+   ptr: MaybeUninit<*mut u8>,
+   len: MaybeUninit<usize>,
 }
 
 const PENDING: usize = usize::MAX;
@@ -91,8 +110,10 @@ static USERS: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
 pub enum Error {
    /// The runner is not located, or no client has been seen yet.
    Unavailable,
-   /// The command awaits Discord's runtime.
+   /// The command awaits Discord's runtime, which this caller can't wait on.
    Pending,
+   /// The command did not answer within [`COMMAND_TIMEOUT`], and was dropped.
+   Timeout,
    /// The reply is not UTF-8.
    Reply,
 }
@@ -344,7 +365,10 @@ fn ask_user(arc: usize) -> Option<String> {
    struct User {
       id: String,
    }
-   let reply = run_on(arc, r#"{"type":"get_state"}"#).ok()?;
+   // Polled in place as before: it answers from the cache on its first poll,
+   // and who an account is must never hinge on the command thread's queue.
+   let runner = *RUNNER.get()?;
+   let reply = run_here(runner, arc, r#"{"type":"get_state"}"#).ok()?;
    serde_json::from_str::<Reply>(&reply).ok().map(|reply| reply.ok.user.id)
 }
 
@@ -382,7 +406,7 @@ unsafe extern "C" fn get_detour(out: *mut u8, client: *const usize, channel: u64
 /// command can switch the active account. Before sign-in it blocks until a
 /// client shows up, for up to [`CLIENT_WAIT`].
 pub fn run(request: &str) -> Result<String, Error> {
-   let arc = wait_for_client().ok_or(Error::Unavailable)?;
+   let arc = wait_for_client().ok_or_else(unavailable)?;
    let reply = run_on(arc, request)?;
    if let Some(channel) = reply_invalidation(request, &reply) {
       invalidate_reply(arc, channel);
@@ -395,16 +419,35 @@ const CLIENT_WAIT: Duration = Duration::from_secs(30);
 
 fn wait_for_client() -> Option<usize> {
    RUNNER.get()?;
-   let deadline = Instant::now() + CLIENT_WAIT;
+   let deadline = deadline_within(CLIENT_WAIT);
    loop {
       if let Some(arc) = client() {
          return Some(arc);
       }
-      if Instant::now() >= deadline {
+      let left = deadline.saturating_duration_since(Instant::now());
+      if left.is_zero() {
          return None;
       }
-      std::thread::sleep(Duration::from_millis(250));
+      std::thread::sleep(left.min(Duration::from_millis(250)));
    }
+}
+
+/// Why a command can't run: its caller's deadline passed while it waited,
+/// or there is nothing to run it on.
+fn unavailable() -> Error {
+   let passed = phoenix_runtime::discord::command_deadline()
+      .is_some_and(|deadline| Instant::now() >= deadline);
+   if passed {
+      Error::Timeout
+   } else {
+      Error::Unavailable
+   }
+}
+
+/// `wait` from now, or the caller's deadline when that comes sooner.
+fn deadline_within(wait: Duration) -> Instant {
+   let own = Instant::now() + wait;
+   phoenix_runtime::discord::command_deadline().map_or(own, |deadline| deadline.min(own))
 }
 
 #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -453,8 +496,84 @@ fn reply_invalidation(request: &str, reply: &str) -> Option<u64> {
    }
 }
 
+/// How long a command may run on Discord's runtime before it is dropped.
+const COMMAND_TIMEOUT: Duration = phoenix_runtime::discord::TIMEOUT;
+/// How long a command sent while Discord starts waits for its runtime.
+const STARTUP_WAIT: Duration = Duration::from_secs(15);
+const MOST_IN_FLIGHT: usize = 64;
+
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+   /// Set while this thread runs commands in place, as the UI thread's Reply does.
+   static IN_PLACE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `request` on `arc`: polled once in place on Discord's own threads,
+/// which never wait on its runtime, and on the UI thread's Reply; else on
+/// the command thread inside Discord's runtime, or refused without one.
 fn run_on(arc: usize, request: &str) -> Result<String, Error> {
    let runner = *RUNNER.get().ok_or(Error::Unavailable)?;
+   if IN_PLACE.get() || crate::discord::on_runtime_thread() {
+      return run_here(runner, arc, request);
+   }
+   let startup = deadline_within(STARTUP_WAIT).saturating_duration_since(Instant::now());
+   let thread = crate::discord::runtime_ready(startup)
+      .then(worker)
+      .flatten()
+      .ok_or_else(unavailable)?;
+   run_there(thread, arc, request)
+}
+
+/// Hands `request` to the command thread and waits for its answer.
+fn run_there(thread: &Sender<Message>, arc: usize, request: &str) -> Result<String, Error> {
+   // One deadline for both sides: the command thread never starts a command
+   // past it and drops one still running there. A plugin hook Discord's own
+   // thread waits on gives its commands far less.
+   let deadline = deadline_within(COMMAND_TIMEOUT);
+   let wait = deadline.saturating_duration_since(Instant::now());
+   if wait.is_zero() {
+      return Err(Error::Timeout);
+   }
+   let slot = IN_FLIGHT
+      .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+         (count < MOST_IN_FLIGHT).then_some(count + 1)
+      })
+      .map(|_| InFlight)
+      .map_err(|_| Error::Unavailable)?;
+   let (reply, answer) = mpsc::sync_channel(1);
+   thread
+      .send(Message::Job(Box::new(Job {
+         client: arc,
+         request: request.to_owned(),
+         reply,
+         deadline,
+         _slot: slot,
+      })))
+      .map_err(|_| Error::Unavailable)?;
+   // Room for the command thread's own verdict, if it is mid-poll at the
+   // deadline.
+   let grace = (wait / 10).min(Duration::from_secs(3));
+   match answer.recv_timeout(deadline.saturating_duration_since(Instant::now()) + grace) {
+      Ok(answer) => answer,
+      Err(RecvTimeoutError::Timeout) => Err(Error::Timeout),
+      Err(RecvTimeoutError::Disconnected) => Err(Error::Unavailable),
+   }
+}
+
+/// One of the [`MOST_IN_FLIGHT`] commands, held until the command thread is
+/// done with it, whether or not its caller still waits.
+struct InFlight;
+
+impl Drop for InFlight {
+   fn drop(&mut self) {
+      IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+   }
+}
+
+/// Polls `request` once on this thread, as Sunbird always did: a command
+/// that would wait is dropped and comes back [`Error::Pending`].
+fn run_here(runner: RunnerFn, arc: usize, request: &str) -> Result<String, Error> {
    // `&Client`, a pointer to the `Arc`.
    let client = AtomicUsize::new(arc);
    let mut cx = Context::from_waker(Waker::noop());
@@ -478,17 +597,220 @@ fn run_on(arc: usize, request: &str) -> Result<String, Error> {
    if polled.cap == PENDING {
       return Err(Error::Pending);
    }
-   // SAFETY: a ready `Vec<u8>` of `len` initialized bytes, freed once copied.
+   // SAFETY: a ready reply, freed once copied.
+   unsafe { take_reply(&polled) }
+}
+
+/// Copies the ready reply `polled` and frees Discord's buffer.
+///
+/// # Safety
+///
+/// `polled` is a ready `Vec<u8>` of `len` initialized bytes, never read again.
+unsafe fn take_reply(polled: &RawPoll) -> Result<String, Error> {
+   // SAFETY: forwarded from the caller; a ready poll writes every word.
    let reply = unsafe {
-      let bytes = if polled.ptr.is_null() || polled.len == 0 {
+      let (ptr, len) = (polled.ptr.assume_init(), polled.len.assume_init());
+      let bytes = if ptr.is_null() || len == 0 {
          Vec::new()
       } else {
-         std::slice::from_raw_parts(polled.ptr, polled.len).to_vec()
+         std::slice::from_raw_parts(ptr, len).to_vec()
       };
-      free(polled.ptr, polled.cap, 1);
+      free(ptr, polled.cap, 1);
       bytes
    };
    String::from_utf8(reply).map_err(|_| Error::Reply)
+}
+
+struct Job {
+   client:   usize,
+   request:  String,
+   reply:    SyncSender<Result<String, Error>>,
+   /// Past it the command is never started, and is dropped if it runs.
+   deadline: Instant,
+   _slot:    InFlight,
+}
+
+enum Message {
+   Job(Box<Job>),
+   Wake,
+}
+
+/// The command thread, started the first time one may run there. None when
+/// it could not enter Discord's runtime, and then commands are refused.
+fn worker() -> Option<&'static Sender<Message>> {
+   static WORKER: OnceLock<Option<Sender<Message>>> = OnceLock::new();
+   WORKER
+      .get_or_init(|| {
+         let (sender, receiver) = mpsc::channel();
+         let wakes = sender.clone();
+         let (entered, entry) = mpsc::sync_channel(1);
+         let spawned = thread::Builder::new()
+            .name("sunbird-discord-commands".to_owned())
+            .spawn(move || {
+               let result = crate::discord::enter_runtime();
+               let ok = result.is_ok();
+               let _ = entered.send(result);
+               if ok {
+                  serve(&receiver, wakes);
+               }
+            });
+         if let Err(err) = spawned {
+            log::error!("commands: no command thread: {err}");
+            return None;
+         }
+         match entry.recv() {
+            Ok(Ok(())) => {
+               log::info!("commands: run on Discord's runtime");
+               Some(sender)
+            },
+            Ok(Err(why)) => {
+               log::error!("commands: can't enter Discord's runtime, so plugins can't run them: {why}");
+               None
+            },
+            Err(_) => {
+               log::error!("commands: the command thread ended before it started");
+               None
+            },
+         }
+      })
+      .as_ref()
+}
+
+/// Wakes the command thread, which polls every command.
+struct Wakes {
+   sender: Sender<Message>,
+   /// A wake is queued and not yet taken, so another adds nothing.
+   queued: AtomicBool,
+}
+
+impl Wake for Wakes {
+   fn wake(self: Arc<Self>) {
+      self.wake_by_ref();
+   }
+
+   fn wake_by_ref(self: &Arc<Self>) {
+      if !self.queued.swap(true, Ordering::AcqRel) {
+         let _ = self.sender.send(Message::Wake);
+      }
+   }
+}
+
+/// A command in flight on the command thread. Its future is dropped before
+/// the client reference and request it borrows, on the command thread.
+struct Flight {
+   future:   RawFuture,
+   _client:  Box<AtomicUsize>,
+   _request: String,
+   reply:    SyncSender<Result<String, Error>>,
+   deadline: Instant,
+   _slot:    InFlight,
+}
+
+impl Drop for Flight {
+   fn drop(&mut self) {
+      // SAFETY: the runner's boxed future, owned here and dropped once, on the
+      // thread inside Discord's runtime that polled it.
+      unsafe {
+         let vtable = &*self.future.vtable;
+         if let Some(drop) = vtable.drop {
+            drop(self.future.ptr);
+         }
+         free(self.future.ptr, vtable.size, vtable.align);
+      }
+   }
+}
+
+/// Starts and polls every command until it answers or times out. Runs for
+/// good on a thread inside Discord's runtime.
+fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
+   let signal = Arc::new(Wakes {
+      sender,
+      queued: AtomicBool::new(false),
+   });
+   let waker = Waker::from(Arc::clone(&signal));
+   let mut flights = Vec::<Flight>::new();
+   loop {
+      let wait = flights
+         .iter()
+         .map(|flight| flight.deadline.saturating_duration_since(Instant::now()))
+         .min()
+         .unwrap_or(Duration::from_secs(3600));
+      match receiver.recv_timeout(wait) {
+         Ok(Message::Job(job)) => flights.extend(start(*job)),
+         // Taken before the polls, so a wake during them queues another, and
+         // acquired, so the polls see what every coalesced waker published.
+         Ok(Message::Wake) => {
+            signal.queued.swap(false, Ordering::AcqRel);
+         },
+         Err(RecvTimeoutError::Timeout) => {},
+         Err(RecvTimeoutError::Disconnected) => return,
+      }
+      // Polling a future that wasn't woken is allowed, and there are at most
+      // `MOST_IN_FLIGHT`.
+      flights.retain_mut(|flight| {
+         let answer = if Instant::now() >= flight.deadline {
+            Some(Err(Error::Timeout))
+         } else {
+            advance(flight, &waker)
+         };
+         let Some(answer) = answer else {
+            return true;
+         };
+         let _ = flight.reply.send(answer);
+         false
+      });
+   }
+}
+
+/// Builds `job`'s future on the command thread.
+fn start(job: Job) -> Option<Flight> {
+   let Job {
+      client,
+      request,
+      reply,
+      deadline,
+      _slot: slot,
+   } = job;
+   // Its caller has given up, or is about to: never start it.
+   if Instant::now() >= deadline {
+      let _ = reply.send(Err(Error::Timeout));
+      return None;
+   }
+   let Some(&runner) = RUNNER.get() else {
+      let _ = reply.send(Err(Error::Unavailable));
+      return None;
+   };
+   // `&Client`, a pointer to the `Arc`, which `keep` holds alive for good.
+   let client = Box::new(AtomicUsize::new(client));
+   // SAFETY: the runner takes `client` by reference and the request's bytes;
+   // the flight keeps both until its future is dropped.
+   let future = unsafe { runner(&raw const *client, request.as_ptr(), request.len()) };
+   if future.ptr.is_null() || future.vtable.is_null() {
+      let _ = reply.send(Err(Error::Unavailable));
+      return None;
+   }
+   Some(Flight {
+      future,
+      _client: client,
+      _request: request,
+      reply,
+      deadline,
+      _slot: slot,
+   })
+}
+
+/// Polls `flight` once: its answer once there is one.
+fn advance(flight: &Flight, waker: &Waker) -> Option<Result<String, Error>> {
+   let mut cx = Context::from_waker(waker);
+   // SAFETY: the flight's live future, not yet ready, polled on the thread
+   // inside Discord's runtime.
+   let polled = unsafe { ((*flight.future.vtable).poll)(flight.future.ptr, &raw mut cx) };
+   if polled.cap == PENDING {
+      return None;
+   }
+   // SAFETY: a ready reply, freed once copied; the flight is dropped next and
+   // never polled again.
+   Some(unsafe { take_reply(&polled) })
 }
 
 /// Frees `size` bytes Discord allocated at `ptr`, or leaks them where its
@@ -523,9 +845,13 @@ pub fn reply(message: u64) -> bool {
          "swiped": false,
       },
    });
-   phoenix_runtime::discord::command("set_pending_reply", &args.to_string())
+   // Runs on Discord's UI thread, which must not wait on the command thread.
+   IN_PLACE.set(true);
+   let done = phoenix_runtime::discord::command("set_pending_reply", &args.to_string())
       .inspect_err(|err| log::warn!("commands: {err}"))
-      .is_ok()
+      .is_ok();
+   IN_PLACE.set(false);
+   done
 }
 
 #[cfg(test)]

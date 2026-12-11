@@ -347,6 +347,11 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
       };
       if HANDLE.set(handle).is_err() {
          release_handle(handle);
+      } else {
+         // Commands wait for the handle too (`runtime_ready`); taking the lock first means no
+         // waiter is between its check and its wait.
+         drop(TEMPLATES.lock().unwrap_or_else(PoisonError::into_inner));
+         OBSERVED.notify_all();
       }
    }
    // SAFETY: as above.
@@ -448,6 +453,52 @@ fn current_handle(runtime: &Runtime) -> Option<[usize; 2]> {
       let tag = slot.words[0].assume_init();
       (tag != NO_RUNTIME).then(|| [tag, slot.words[1].assume_init()])
    }
+}
+
+/// Whether the calling thread is in Discord's runtime: one of Discord's own threads, or one of
+/// Sunbird's that entered it. Such a thread must never wait on work that runtime does.
+pub fn on_runtime_thread() -> bool {
+   command_runtime().is_some_and(|runtime| current_handle(runtime).map(release_handle).is_some())
+}
+
+/// What was located, even once plugin requests stopped over a reply they couldn't read
+/// ([`BROKEN`]): commands only need the runtime's context.
+fn command_runtime() -> Option<&'static Runtime> {
+   RUNTIME.get()?.as_ref().ok()
+}
+
+/// Waits up to `wait` for Discord's runtime handle, taken when Discord sends its first API
+/// request. Whether there is one.
+pub fn runtime_ready(wait: Duration) -> bool {
+   if command_runtime().is_none() {
+      return false;
+   }
+   if HANDLE.get().is_none() {
+      let _ = OBSERVED
+         .wait_timeout_while(
+            TEMPLATES.lock().unwrap_or_else(PoisonError::into_inner),
+            wait,
+            |_| HANDLE.get().is_none(),
+         )
+         .unwrap_or_else(PoisonError::into_inner);
+   }
+   HANDLE.get().is_some()
+}
+
+/// Enters Discord's runtime on the calling thread for good, as the request thread does, so futures
+/// polled there can spawn tasks and register sockets and timers with it.
+pub fn enter_runtime() -> Result<(), String> {
+   let runtime = command_runtime().ok_or("Discord's runtime context is not located")?;
+   let handle = HANDLE
+      .get()
+      .ok_or("no request of Discord's has run on its runtime yet")?;
+   // SAFETY: as in `serve`: `try_set_current` takes the handle by reference and clones it, and
+   // its guard is never dropped, so this thread stays in Discord's runtime.
+   let guard = unsafe { (runtime.try_set_current)(handle) };
+   // SAFETY: the guard's first word is always written.
+   (unsafe { guard.words[0].assume_init() } != NOT_ENTERED)
+      .then_some(())
+      .ok_or_else(|| "Discord's runtime context is gone on this thread".to_owned())
 }
 
 /// Drops the clone of a handle's `Arc` that [`current_handle`] made.
