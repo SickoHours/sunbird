@@ -59,7 +59,7 @@ phoenix-wire            = { path = "crates/wire" }
 proc-macro2             = "1"
 quote                   = "1"
 regress                 = "0.12"
-rquickjs                = { features = [ "parallel" ], version = "0.14" }
+rquickjs                = { features = [ "parallel" ], version = "0.15" }
 rusqlite                = { default-features = false, features = [ "bundled" ], version = "0.43" }
 serde                   = { features = [ "derive" ], version = "1" }
 serde_ignored           = "0.1"
