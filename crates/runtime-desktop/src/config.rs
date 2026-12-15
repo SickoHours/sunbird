@@ -32,6 +32,9 @@ pub struct LauncherConfig {
    /// Unlocks unsupported developer tools (like installing any Discord build
    /// from manifests on Windows) and marks `/debug` reports accordingly.
    pub developer_mode:     bool,
+   /// The loader keeps video off AMD's AMF encoder, whose streams
+   /// some cards send corrupted. Windows only, read at start.
+   pub block_amd_encoder:  bool,
    /// Where the launcher fetches the loader from on its next start, which
    /// the runtime's update checks follow from then on.
    pub channel:            Channel,
@@ -46,6 +49,7 @@ impl Default for LauncherConfig {
          auto_update:        true,
          patch_build_expiry: true,
          developer_mode:     false,
+         block_amd_encoder:  false,
          channel:            Channel::Stable,
       }
    }
@@ -76,6 +80,7 @@ impl LauncherConfig {
             "auto_update" => config.auto_update = value,
             "patch_build_expiry" => config.patch_build_expiry = value,
             "developer_mode" => config.developer_mode = value,
+            "block_amd_encoder" => config.block_amd_encoder = value,
             _ => {},
          }
       }
@@ -85,13 +90,14 @@ impl LauncherConfig {
    #[must_use]
    pub fn render(self) -> String {
       let mut text = format!(
-         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\n",
+         "onboarded={}\nauto_start={}\nstart_minimized={}\nauto_update={}\npatch_build_expiry={}\ndeveloper_mode={}\nblock_amd_encoder={}\n",
          self.onboarded,
          self.auto_start,
          self.start_minimized,
          self.auto_update,
          self.patch_build_expiry,
-         self.developer_mode
+         self.developer_mode,
+         self.block_amd_encoder
       );
       text.push_str("channel=");
       text.push_str(self.channel.name());
@@ -218,6 +224,7 @@ mod tests {
             && defaults.auto_update
             && defaults.patch_build_expiry
             && !defaults.developer_mode
+            && !defaults.block_amd_encoder
             && defaults.channel == Channel::Stable
       );
    }
@@ -231,6 +238,7 @@ mod tests {
          auto_update:        false,
          patch_build_expiry: false,
          developer_mode:     true,
+         block_amd_encoder:  true,
          channel:            Channel::Prerelease,
       };
       assert_eq!(LauncherConfig::parse(&config.render()), config);

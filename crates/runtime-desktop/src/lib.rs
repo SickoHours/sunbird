@@ -5,6 +5,7 @@
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
+#[cfg(all(windows, x86_desktop))] mod amd_encoder;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
@@ -437,7 +438,8 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
    located::prefetch(&ix);
    critical("access_gate", open_access_gate(&image, &ix));
    open_gate_extras(&image, &ix);
-   match config::read(home) {
+   let launcher = config::read(home);
+   match launcher {
       Some(config) if config.patch_build_expiry => {
          feature("build_expiry", || remove_build_expiry(&image, &ix));
       },
@@ -445,6 +447,10 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
       None => log::warn!(
          "launcher.conf exists but cannot be read, leaving build expiry as shipped"
       ),
+   }
+   #[cfg(all(windows, x86_desktop))]
+   if launcher.is_some_and(|config| config.block_amd_encoder) {
+      feature("amd_encoder", || amd_encoder::install(&image, &ix));
    }
    settings::install(&image, &ix);
    critical(

@@ -162,6 +162,23 @@ fn startup_card(b: &Builder) -> RawDiv {
          Action::SetStartupSetting(|config, on| config.auto_update = on),
       ),
    );
+   #[cfg(all(windows, x86_desktop))]
+   {
+      start_card = b.push_div(start_card, b.divider());
+      start_card = b.push_div(
+         start_card,
+         b.switch_row(
+            "sunbird-block-amd-encoder",
+            "Avoid AMD video encoder",
+            Some(
+               "Stream and share video without AMD's hardware encoder, for when viewers see green \
+                smears or torn lines. Takes effect after restarting Discord.",
+            ),
+            config.block_amd_encoder,
+            Action::SetStartupSetting(|config, on| config.block_amd_encoder = on),
+         ),
+      );
+   }
    let failed = crate::health::snapshot().feature_failures();
    if !failed.is_empty() {
       let names = failed

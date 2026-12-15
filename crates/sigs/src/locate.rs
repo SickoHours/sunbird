@@ -24,6 +24,8 @@ pub mod counts;
 #[cfg(desktop_locators)]
 pub mod dismiss_stack;
 #[cfg(desktop_locators)]
+pub mod env_knob;
+#[cfg(desktop_locators)]
 pub mod fields;
 #[cfg(desktop_locators)]
 pub mod favorite_media;
@@ -898,6 +900,19 @@ pub const LOCATORS: &[Locator] = &[
       name:     "client new",
       families: DESKTOP,
       run:      |ix| commands::client_new(ix).map(|func| format!("{func:#x}")),
+   },
+   #[cfg(desktop_locators)]
+   Locator {
+      name:     "env knob",
+      families: DESKTOP,
+      // The AMD encoder switch hooks it on Windows only.
+      run:      |ix| {
+         if ix.image.format == phoenix_hook::image::Format::Pe {
+            env_knob::env_knob(ix).map(|found| format!("{found:x?}"))
+         } else {
+            Ok("not a Windows build".to_owned())
+         }
+      },
    },
    Locator {
       name:     "staff flag",
