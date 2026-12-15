@@ -14,6 +14,7 @@ use std::{
       PoisonError,
       atomic::{
          AtomicBool,
+         AtomicU64,
          Ordering,
       },
    },
@@ -42,6 +43,13 @@ static EDITORS: Mutex<Vec<(FocusId, u64)>> = Mutex::new(Vec::new());
 /// The entity ids of the editors chat bars drew, with whether the bar drew a
 /// suggestion list that time.
 static MESSAGE_BOXES: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
+/// The message box editor last given focus, 0 while none is.
+static FOCUSED_BOX: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a chat bar's message box has focus, as the caret observer last saw.
+pub fn message_box_focused() -> bool {
+   FOCUSED_BOX.load(Ordering::Relaxed) != 0
+}
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
    let found = match crate::located::RICH_TEXT_FOCUS.get(ix) {
@@ -113,6 +121,12 @@ unsafe fn observed(a0: *const u8, a1: *const u8, a2: *mut c_void, a3: *mut c_voi
             )
          };
          remember(&EDITORS, (id, entity), |(known, _)| *known == id);
+         let in_box = MESSAGE_BOXES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|&(known, _)| known == entity);
+         FOCUSED_BOX.store(if in_box { entity } else { 0 }, Ordering::Relaxed);
       }
    }
    // SAFETY: forwards the observer's own arguments, and a fourth register a

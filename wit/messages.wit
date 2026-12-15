@@ -9,6 +9,9 @@ interface messages {
    /// Dropping it gives the picker back to Discord.
    resource pick-hook;
 
+   /// Stops its calls to `composer-handler` once dropped.
+   resource composer-hook;
+
    hook-send: func(tag: u32) -> send-hook;
    /// Presses on custom emojis in the picker under the message box ask `on-emoji-pick`, and
    /// emojis that need Nitro unlock there. Desktop has no presses to ask about, and its picker
@@ -17,6 +20,12 @@ interface messages {
    /// Sticker sends from the picker ask `on-sticker-pick` first, and stickers that need Nitro
    /// reach it in place of the Nitro ad.
    hook-sticker-picks: func(tag: u32) -> pick-hook;
+   /// Text pasted into the message box with Ctrl+V asks `on-paste` first. Pasted files and
+   /// images stay Discord's. Desktop on Windows only.
+   hook-pastes: func(tag: u32) -> composer-hook;
+   /// Calls `on-composer-change` each time the message box draws with other text or another
+   /// selection, and once with the current one. Desktop only.
+   hook-composer-changes: func(tag: u32) -> composer-hook;
 }
 
 interface messages-handler {
@@ -35,4 +44,13 @@ interface messages-handler {
    on-emoji-pick: func(tag: u32, emoji: snowflake, place: place) -> option<string>;
    /// True takes the pick, and Discord sends nothing.
    on-sticker-pick: func(tag: u32, sticker: snowflake, place: place) -> bool;
+}
+
+interface composer-handler {
+   use types.{place, composer-text};
+
+   /// Text to paste in place of `text`, or none to let Discord paste it. The first plugin to
+   /// answer wins. An empty string pastes nothing.
+   on-paste: func(tag: u32, text: string, place: place) -> option<string>;
+   on-composer-change: async func(tag: u32, composer: composer-text, place: place);
 }

@@ -2504,6 +2504,23 @@ unsafe fn field_ptr(app: *mut c_void, entity: &RawEntity) -> *mut c_void {
    }
 }
 
+/// The live state behind the entity with id `id`, or null, or 1 while it is
+/// leased.
+///
+/// # Safety
+///
+/// On GPUI's thread with a live `app` that mapped `id`.
+pub unsafe fn entity_state(app: *mut c_void, id: u64) -> *mut c_void {
+   #[expect(clippy::cast_possible_truncation, reason = "the id's two halves")]
+   let entity = RawEntity {
+      id_lo: id as u32,
+      id_hi: (id >> 32) as u32,
+      rest:  [0; 3],
+   };
+   // SAFETY: as this function's.
+   unsafe { field_ptr(app, &entity) }
+}
+
 /// Whether the field still has a pending value waiting to be displayed.
 unsafe fn field_has_pending(tf: &TextFieldSymbols, field: *mut c_void) -> bool {
    if field.is_null() || field as usize == 1 {

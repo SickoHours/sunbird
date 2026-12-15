@@ -74,6 +74,17 @@ pub trait DesktopOs {
       Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
    }
 
+   /// Speaks `text` aloud in `voice` at `volume` percent and `rate` times
+   /// normal speed, queued after anything already speaking.
+   fn speak(_text: &str, _voice: Option<&str>, _volume: u8, _rate: f32) -> Result<(), phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The voices `speak` can use on this platform.
+   fn speech_voices() -> Result<Vec<phoenix_runtime::SpeechVoice>, phoenix_runtime::UiRefusal> {
+      Err(phoenix_runtime::UiRefusal::NotOnThisPlatform)
+   }
+
    /// Asks where to save a file, suggesting `name`, and waits for the
    /// answer: `None` when the user cancels.
    fn save_path(_name: &str) -> Result<Option<std::path::PathBuf>, phoenix_runtime::UiRefusal> {
@@ -397,6 +408,14 @@ mod windows {
          drop(current);
          drop(old);
          if played != 0 { Ok(()) } else { Err(phoenix_runtime::UiRefusal::Failed) }
+      }
+
+      fn speak(text: &str, voice: Option<&str>, volume: u8, rate: f32) -> Result<(), phoenix_runtime::UiRefusal> {
+         crate::speech::speak(text, voice, volume, rate)
+      }
+
+      fn speech_voices() -> Result<Vec<phoenix_runtime::SpeechVoice>, phoenix_runtime::UiRefusal> {
+         crate::speech::voices()
       }
 
       fn hold_global_key(
@@ -1422,6 +1441,14 @@ mod linux {
          crate::halo_linux::play_sound(wav)
       }
 
+      fn speak(text: &str, voice: Option<&str>, volume: u8, rate: f32) -> Result<(), phoenix_runtime::UiRefusal> {
+         crate::speech::speak(text, voice, volume, rate)
+      }
+
+      fn speech_voices() -> Result<Vec<phoenix_runtime::SpeechVoice>, phoenix_runtime::UiRefusal> {
+         crate::speech::voices()
+      }
+
       fn save_path(name: &str) -> Result<Option<std::path::PathBuf>, phoenix_runtime::UiRefusal> {
          crate::halo_linux::save_path(name)
       }
@@ -1548,6 +1575,14 @@ mod macos {
             String::from_utf8_lossy(bytes).trim_end_matches('\0').to_owned()
          });
          format!("macOS {}", version.unwrap_or_default())
+      }
+
+      fn speak(text: &str, voice: Option<&str>, volume: u8, rate: f32) -> Result<(), phoenix_runtime::UiRefusal> {
+         crate::speech::speak(text, voice, volume, rate)
+      }
+
+      fn speech_voices() -> Result<Vec<phoenix_runtime::SpeechVoice>, phoenix_runtime::UiRefusal> {
+         crate::speech::voices()
       }
 
       fn primary_held() -> Option<bool> {

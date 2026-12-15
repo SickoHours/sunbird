@@ -111,6 +111,20 @@ interface stores {
    /// Message `id` as Discord last drew it in chat, which holds messages the cache never stored,
    /// else as the cache holds it. Desktop keeps drawn messages while a plugin decorates them.
    find-message: async func(id: snowflake) -> option<message>;
+
+   /// What a decorator needs of a message Discord drew.
+   record drawn {
+      channel: snowflake,
+      guild: option<snowflake>,
+      author: option<snowflake>,
+      content: string,
+   }
+
+   /// Message `id` as Discord last drew it in chat, answered at once from memory and never from
+   /// the cache, so a decorator's `render` may call it. Desktop keeps drawn messages while a
+   /// plugin decorates them. The same as `halo.drawn-message`, for plugins built against David's
+   /// fork, where it lives here.
+   drawn-message: func(id: snowflake) -> option<drawn>;
 }
 
 interface gateway-handler {

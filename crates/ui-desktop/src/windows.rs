@@ -164,6 +164,8 @@ unsafe extern "system" {
    fn CloseClipboard() -> i32;
    fn EmptyClipboard() -> i32;
    fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+   fn GetClipboardData(format: u32) -> *mut c_void;
+   fn IsClipboardFormatAvailable(format: u32) -> i32;
    fn RegisterClassExW(cls: *const WndClassExW) -> u16;
    fn RegisterWindowMessageW(name: *const u16) -> u32;
    fn CreateWindowExW(
@@ -235,6 +237,7 @@ unsafe extern "system" {
    fn GlobalLock(mem: *mut c_void) -> *mut c_void;
    fn GlobalUnlock(mem: *mut c_void) -> i32;
    fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+   fn GlobalSize(mem: *mut c_void) -> usize;
    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
    fn GetCurrentProcessId() -> u32;
    fn CreateEventW(
@@ -738,6 +741,41 @@ fn copy(text: &str) -> Result<(), Error> {
       CloseClipboard();
    }
    Ok(())
+}
+
+/// The clipboard's text, or `None` when it holds none (files, an image) or
+/// another program has it open.
+#[must_use]
+pub fn clipboard_text() -> Option<String> {
+   // SAFETY: Win32 clipboard reads with checked returns; the handle stays
+   // the clipboard's, locked only between GlobalLock and GlobalUnlock, and
+   // the clipboard is closed on every path after it opened.
+   unsafe {
+      if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 || OpenClipboard(ptr::null_mut()) == 0 {
+         return None;
+      }
+      let mem = GetClipboardData(CF_UNICODETEXT);
+      let locked = if mem.is_null() {
+         ptr::null_mut()
+      } else {
+         GlobalLock(mem)
+      };
+      let text = (!locked.is_null()).then(|| {
+         let units = std::slice::from_raw_parts(
+            locked.cast::<u16>(),
+            GlobalSize(mem) / size_of::<u16>(),
+         );
+         let len = units
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(units.len());
+         let text = String::from_utf16_lossy(&units[..len]);
+         GlobalUnlock(mem);
+         text
+      });
+      CloseClipboard();
+      text
+   }
 }
 
 /// Opens `target` from a thread of its own. `ShellExecuteW` pumps window

@@ -725,6 +725,14 @@ impl Platform for Recorder {
       Ok(())
    }
 
+   fn role_presses(&self, on: bool) -> Result<(), UiRefusal> {
+      if !self.asked("role_presses", format!("role_presses {on:?}")) {
+         return Err(UiRefusal::NotOnThisPlatform);
+      }
+      self.set("role presses".to_owned(), on);
+      Ok(())
+   }
+
    fn themes(&self) -> Result<Vec<ThemeInfo>, LookError> {
       if !self.asked("themes", "themes".to_owned()) {
          return Err(LookError::NotOnThisPlatform);

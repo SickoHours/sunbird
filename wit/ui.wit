@@ -2,7 +2,7 @@ package sunbird:plugin@0.1.0;
 
 /// Handlers name the node, list or decorator that fired by the `tag` it was created with.
 interface ui {
-   use types.{icon, rgb, snowflake, place};
+   use types.{icon, rgb, snowflake, place, composer-text};
 
    enum space { none, xs, sm, md, lg, xl }
    enum align { start, center, end, stretch }
@@ -298,6 +298,9 @@ interface ui {
    /// Dropping it takes the row down.
    resource gif-action;
 
+   /// Stops its calls to `role-handler` once dropped.
+   resource role-hook;
+
    /// A row in the message box's `:` autocomplete.
    record completion {
       /// What the text after `:` matches by prefix, like `jolly`.
@@ -377,6 +380,10 @@ interface ui {
    /// A row in the menu a right click on a GIF in the GIF picker opens. Its tag gets
    /// `gif-handler.on-gif-action`. Desktop only.
    add-gif-action: func(tag: u32, row: choice) -> result<gif-action, ui-error>;
+   /// Sends each left click on a role in someone's profile, or on a role's heading in the member
+   /// list, to `role-handler.on-role-press`. A click on the button that takes the role away is left
+   /// alone. Desktop on Windows only.
+   hook-role-presses: func(tag: u32) -> result<role-hook, ui-error>;
    /// Rows in the message box's `:` autocomplete, matched by name. Desktop only.
    /// Up to 1024 rows per plugin, with nonempty names of at most 256 bytes and inserts
    /// of at most 2048 bytes. The host can also refuse rows when its shared list is full.
@@ -399,6 +406,10 @@ interface ui {
    /// Types `text` at the cursor in the open channel's message box on Desktop, and after its text
    /// on phones.
    insert-composer: func(text: string) -> result<_, ui-error>;
+   /// The open channel's message box as it last drew, or none before one drew. Selecting a range
+   /// and then calling `insert-composer` replaces that range, which wraps or rewrites the
+   /// selection. Desktop only.
+   composer: func() -> option<composer-text>;
    /// Shows `channel` in `guild`, or among the DMs without one, scrolled to `message` when given,
    /// as a clicked message link does. Desktop only.
    navigate: func(guild: option<snowflake>, channel: snowflake, message: option<snowflake>) -> result<_, ui-error>;
@@ -413,6 +424,26 @@ interface ui {
    /// default output device, cutting off the last sound any plugin played; without `wav`, stops
    /// that sound. A volume under 100 needs PCM or float samples. Desktop on Windows only.
    play-sound: func(wav: option<list<u8>>, volume: u8) -> result<_, ui-error>;
+   /// One voice the operating system's speech voices offer.
+   record speech-voice {
+      /// What `speak` takes as its voice: the voice's name.
+      id: string,
+      /// The voice's display name.
+      name: string,
+      /// Language tag like `en-US`. Empty when the platform does not say.
+      lang: string,
+      /// Whether this is the system's default voice.
+      is-default: bool,
+   }
+
+   /// Speaks `text` aloud through the default output device, in `voice` (the
+   /// system's default voice without one), at `volume` percent (0 to 100,
+   /// where the platform honours it) and `rate` times normal speed. Utterances
+   /// queue in order; this returns once `text` is queued. Desktop only.
+   speak: func(text: string, voice: option<string>, volume: u8, rate: f32) -> result<_, ui-error>;
+   /// The voices `speak` can use, with the system's default first-class among
+   /// them (`is-default`). Desktop only.
+   speech-voices: func() -> result<list<speech-voice>, ui-error>;
    /// Sends `press` to `tag` when `shortcut` is pressed while Discord is focused, which Discord then
    /// never sees. Desktop only.
    add-shortcut: func(tag: u32, shortcut: shortcut) -> result<mounted, ui-error>;
@@ -453,6 +484,12 @@ interface gif-handler {
    use ui.{picked-gif};
 
    on-gif-action: async func(tag: u32, gif: picked-gif);
+}
+
+interface role-handler {
+   use types.{snowflake};
+
+   on-role-press: async func(tag: u32, role: snowflake);
 }
 
 interface ui-handler {

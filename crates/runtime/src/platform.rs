@@ -645,6 +645,15 @@ pub enum Look {
    Fonts { main: String, mono: String },
 }
 
+/// The open channel's message box as it last drew: its text, and the selected byte range in it,
+/// `start` at most `end`, both on char boundaries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComposerText {
+   pub text:  String,
+   pub start: usize,
+   pub end:   usize,
+}
+
 /// A picker under the message box whose presses plugins take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Picker {
@@ -736,6 +745,19 @@ pub struct WasmCommand {
 pub enum CommandOutcome {
    Nothing,
    Send(String),
+}
+
+/// One voice the operating system's speech voices offer, for `ui.speech-voices`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechVoice {
+   /// What `Platform::speak` takes as its voice: the voice's name.
+   pub id: String,
+   /// The voice's display name.
+   pub name: String,
+   /// Language tag like `en-US`. Empty when the platform does not say.
+   pub lang: String,
+   /// Whether this is the system's default voice.
+   pub is_default: bool,
 }
 
 pub trait Platform: Sync {
@@ -984,6 +1006,11 @@ pub trait Platform: Sync {
       None
    }
 
+   /// The open channel's message box as it last drew.
+   fn composer_text(&self) -> Option<ComposerText> {
+      None
+   }
+
    /// Registers a wasm plugin's slash command with the platform's `/` list.
    fn command_added(&self, _command: &WasmCommand) -> Result<(), CommandRefusal> {
       Err(CommandRefusal::NotOnThisPlatform)
@@ -1034,6 +1061,19 @@ pub trait Platform: Sync {
       Err(UiRefusal::NotOnThisPlatform)
    }
 
+   /// Speaks `text` aloud in `voice` (the system default without one), at
+   /// `volume` percent and `rate` times normal speed. Utterances queue in
+   /// order; returns once queued. Callers have checked the text at most
+   /// 64 KiB, the volume at most 100 and the rate within 0.05 to 20.
+   fn speak(&self, _text: &str, _voice: Option<&str>, _volume: u8, _rate: f32) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// The voices [`Self::speak`] can use.
+   fn speech_voices(&self) -> Result<Vec<SpeechVoice>, UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
    /// Holds `tweak` for plugin `plugin`.
    fn take(&self, _plugin: &str, _tweak: Tweak) -> Result<Holding, UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
@@ -1054,6 +1094,12 @@ pub trait Platform: Sync {
    /// Turns voice channel join interception on or off. On, each user-initiated
    /// join reaches [`crate::wasm_voice_join`].
    fn voice_joins(&self, _on: bool) -> Result<(), UiRefusal> {
+      Err(UiRefusal::NotOnThisPlatform)
+   }
+
+   /// Turns left clicks on profile roles and the member list's role headings on or off. On, each
+   /// reaches [`crate::wasm_role_press`].
+   fn role_presses(&self, _on: bool) -> Result<(), UiRefusal> {
       Err(UiRefusal::NotOnThisPlatform)
    }
 

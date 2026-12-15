@@ -101,8 +101,10 @@ world plugin {
    export discord-handler;
    export discord-write-handler;
    export messages-handler;
+   export composer-handler;
    export gif-handler;
    export voice-join-handler;
+   export role-handler;
    export account-handler;
    export place-handler;
    export gateway-send-handler;

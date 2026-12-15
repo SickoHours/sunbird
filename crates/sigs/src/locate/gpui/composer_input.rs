@@ -89,6 +89,15 @@ pub enum Insert {
    },
 }
 
+/// Where a `RichTextState` keeps its text and selection.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+pub struct ComposerText {
+   /// The text's bytes and length, consecutive words.
+   pub text:      usize,
+   /// The selection's two byte offsets, consecutive words in either order.
+   pub selection: usize,
+}
+
 /// The caret observes both focus within the editor and window activation.
 /// Before logging the pair it reads the activation cell inline or goes
 /// through the active-window test and its tracked getter. The observer gets
@@ -678,5 +687,52 @@ pub fn locate(ix: &Index<'_>) -> Found<ComposerInput> {
       active: active_window(ix)?,
       insert,
       field,
+   })
+}
+
+/// Where the state keeps its text and selection.
+///
+/// `insert_text` replaces the IME's marked range, or else the selection: past
+/// its Option tag it takes the address of the marked range's or the
+/// selection's two ends, the highest field pair it addresses, and clamps them
+/// to the text's length read beside its bytes, the first pair it reads.
+pub fn text(ix: &Index<'_>) -> Found<ComposerText> {
+   let (_, _, insert_text) = mention(ix)?;
+   let body = steps(ix, &ix.func(insert_text)?);
+   let state = parameter(ix, 0);
+   let mut reads = Vec::new();
+   let mut fields = Vec::new();
+   trace(ix, &body[..body.len().min(40)], |step, regs| {
+      match step.op {
+         Op::Load {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if regs.get(base) == state => reads.push(offset),
+         Op::LoadPair {
+            base,
+            offset,
+            size: 8,
+            ..
+         } if regs.get(base) == state => reads.extend([offset, offset + 8]),
+         Op::Offset { base, offset, .. } if regs.get(base) == state => fields.push(offset),
+         _ => {},
+      }
+   });
+   let text = reads
+      .iter()
+      .copied()
+      .find(|&at| at > 0 && reads.contains(&(at + 8)))
+      .ok_or("rich-text text read")?;
+   let selection = fields
+      .iter()
+      .copied()
+      .filter(|&at| at > text && fields.contains(&(at + 8)))
+      .max()
+      .ok_or("rich-text selection")?;
+   Ok(ComposerText {
+      text:      usize::try_from(text).map_err(|_| "rich-text text read")?,
+      selection: usize::try_from(selection).map_err(|_| "rich-text selection")?,
    })
 }

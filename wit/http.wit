@@ -33,4 +33,31 @@ interface http {
 
    /// Opens a web link in the system browser and retains the HTTP grant for link-only plugins.
    open-url: func(url: string) -> result<_, ui-error>;
+
+   /// What one `websocket.recv` found.
+   variant recv-result {
+      /// Nothing has arrived yet. Ask again shortly.
+      waiting,
+      /// The other side closed, or the socket failed. It will not recover.
+      closed,
+      /// One text message from the other side.
+      text(string),
+   }
+
+   /// A websocket this plugin opened. Dropping it closes it.
+   resource websocket {
+      /// Sends one text message. `failed` when the socket is closed.
+      send: func(text: string) -> result<_, ui-error>;
+      /// Takes the next text message if one has arrived, without waiting.
+      /// `waiting` when none has; `closed` once the other side is gone.
+      recv: func() -> result<recv-result, ui-error>;
+      /// Closes the socket. Later calls fail, and `recv` answers `closed`.
+      close: func();
+   }
+
+   /// Opens a websocket to `url` (`ws://host[:port][/path]`; secure `wss://`
+   /// is refused: there is no TLS stack to offer it with). Needs the `http`
+   /// grant, like `fetch`. The handshake must answer within a few seconds or
+   /// this refuses with `failed`.
+   websocket-connect: async func(url: string) -> result<websocket, ui-error>;
 }

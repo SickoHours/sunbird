@@ -98,6 +98,30 @@ impl ui::HostGifAction for Guest {
    }
 }
 
+static ROLE_HOOKS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
+
+/// A plugin's calls on each press of a profile role, until dropped.
+pub struct RoleHook(u64);
+
+impl Drop for RoleHook {
+   fn drop(&mut self) {
+      let mut hooks = lock(&ROLE_HOOKS);
+      hooks.retain(|hook| hook.id != self.0);
+      if hooks.is_empty()
+         && let Some(platform) = crate::platform()
+      {
+         let _ = platform.role_presses(false);
+      }
+   }
+}
+
+impl ui::HostRoleHook for Guest {
+   fn drop(&mut self, hook: Resource<RoleHook>) -> wasmtime::Result<()> {
+      self.table.delete(hook)?;
+      Ok(())
+   }
+}
+
 impl Guest {
    /// `choice` for the platform, refused when its icon is on a host the
    /// plugin has no grant for.
@@ -189,6 +213,30 @@ impl Guest {
       self
          .table
          .push(GifAction(action))
+         .map_err(|_| ui::UiError::Failed)
+   }
+
+   /// Holds the list while it turns the platform's role presses on, so a last
+   /// removal racing a first hook can't leave them off.
+   pub(crate) fn add_role_hook(&mut self, tag: u32) -> Result<Resource<RoleHook>, ui::UiError> {
+      let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
+      if !self.role_handler {
+         return Err(ui::UiError::Refused);
+      }
+      let id = next_id();
+      let mut hooks = lock(&ROLE_HOOKS);
+      if hooks.is_empty() {
+         platform.role_presses(true).map_err(refusal)?;
+      }
+      hooks.push(Registration {
+         id,
+         session: self.session.clone(),
+         tag,
+      });
+      drop(hooks);
+      self
+         .table
+         .push(RoleHook(id))
          .map_err(|_| ui::UiError::Failed)
    }
 
@@ -558,4 +606,21 @@ pub fn gif_press(id: u64, gif: PickedGif) {
          }
       })
    }));
+}
+
+pub fn role_press(role: u64) {
+   let hooked = lock(&ROLE_HOOKS)
+      .iter()
+      .filter_map(|hook| Some((hook.session.upgrade()?, hook.tag)))
+      .collect::<Vec<_>>();
+   for (session, tag) in hooked {
+      session.run(Box::new(move |accessor, instance| {
+         Box::pin(async move {
+            match instance.role.as_ref() {
+               Some(handler) => handler.call_on_role_press(accessor, tag, role).await,
+               None => Ok(()),
+            }
+         })
+      }));
+   }
 }

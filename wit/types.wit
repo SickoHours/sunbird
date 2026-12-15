@@ -18,6 +18,14 @@ interface types {
    }
 
    enum platform { android, ios, windows, linux, macos }
+
+   /// The open channel's message box: its text, and the selected range in it as UTF-8 byte
+   /// offsets on char boundaries, `start` at most `end`. An empty range is the cursor.
+   record composer-text {
+      text: string,
+      start: u32,
+      end: u32,
+   }
 }
 
 interface host {

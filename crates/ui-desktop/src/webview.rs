@@ -119,6 +119,9 @@ fn take_key(wparam: usize, lparam: isize) -> bool {
       shift: down(VK_SHIFT),
       alt: down(VK_MENU),
    };
+   if key == b'V' && shortcut.ctrl && !shortcut.shift && !shortcut.alt && crate::take_paste() {
+      return true;
+   }
    if key == b'X' && shortcut.ctrl && shortcut.shift && !shortcut.alt {
       crate::open_devtools();
       return true;

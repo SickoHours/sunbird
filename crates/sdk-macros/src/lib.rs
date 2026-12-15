@@ -513,6 +513,26 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          },
       },
       Handler {
+         export:  "role-handler",
+         grant:   None,
+         methods: &["role_press"],
+         items:   quote! {
+            /// A left click on a role in someone's profile or on its heading in
+            /// the member list, while a hook from `hook_role_presses` is held.
+            async fn role_press(_tag: Tag, _role: u64) {}
+         },
+         forward: quote! {
+            impl #handlers::role_handler::Guest for SunbirdExports {
+               async fn on_role_press(tag: u32, role: u64) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::role_press(tag, role).await;
+               }
+            }
+         },
+      },
+      Handler {
          export:  "account-handler",
          grant:   None,
          methods: &["account_switched"],
@@ -922,6 +942,50 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                ) -> bool {
                   Tag::try_from(tag)
                      .is_ok_and(|tag| <#ty as Plugin>::sticker_picked(tag, sticker, place))
+               }
+            }
+         },
+      },
+      Handler {
+         export:  "composer-handler",
+         grant:   Some(("messages", messages)),
+         methods: &["pasted", "composer_changed"],
+         items:   quote! {
+            /// Text to paste in place of `text`, from a
+            /// `messages::hook_pastes` with `tag`, or `None` to let Discord
+            /// paste it.
+            fn pasted(_tag: Tag, _text: String, _place: #imports::types::Place) -> Option<String> {
+               None
+            }
+
+            /// The message box's text and selection, from a
+            /// `messages::hook_composer_changes` with `tag`.
+            async fn composer_changed(
+               _tag: Tag,
+               _composer: #imports::types::ComposerText,
+               _place: #imports::types::Place,
+            ) {
+            }
+         },
+         forward: quote! {
+            impl #handlers::composer_handler::Guest for SunbirdExports {
+               fn on_paste(
+                  tag: u32,
+                  text: String,
+                  place: #imports::types::Place,
+               ) -> Option<String> {
+                  <#ty as Plugin>::pasted(Tag::try_from(tag).ok()?, text, place)
+               }
+
+               async fn on_composer_change(
+                  tag: u32,
+                  composer: #imports::types::ComposerText,
+                  place: #imports::types::Place,
+               ) {
+                  let Ok(tag) = Tag::try_from(tag) else {
+                     return;
+                  };
+                  <#ty as Plugin>::composer_changed(tag, composer, place).await;
                }
             }
          },

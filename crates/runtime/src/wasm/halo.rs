@@ -45,12 +45,18 @@ fn drawn_of(json: &str) -> Option<halo::Drawn> {
    })
 }
 
+/// Message `id` as Discord last drew it, for a plugin holding the `gateway` grant. Both
+/// `halo.drawn-message` and `stores.drawn-message` answer from here.
+pub(crate) fn drawn(guest: &Guest, id: u64) -> Option<halo::Drawn> {
+   if !guest.plugin.permissions.allows(Permission::Gateway) {
+      return None;
+   }
+   drawn_of(&crate::platform()?.drawn_message(id)?)
+}
+
 impl halo::Host for Guest {
    fn drawn_message(&mut self, id: u64) -> Option<halo::Drawn> {
-      if !self.plugin.permissions.allows(Permission::Gateway) {
-         return None;
-      }
-      drawn_of(&crate::platform()?.drawn_message(id)?)
+      drawn(self, id)
    }
 
    fn mark_local(&mut self, channel: u64, id: u64) -> bool {

@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod appearance;
 pub mod completions;
+pub mod composer;
 mod bindings;
 pub mod commands;
 pub mod decorations;
@@ -203,6 +204,7 @@ pub struct Guest {
    holds:    BTreeMap<String, imports::Held>,
    gif_handler:   bool,
    voice_handler: bool,
+   role_handler:  bool,
    blocking: bool,
    /// Time the guest has run since its tasks last all waited on the host,
    /// for the async budget. Time queued behind other plugins doesn't count.
@@ -256,6 +258,7 @@ pub struct Exports {
    discord:       Option<handlers::discord_handler::Guest>,
    discord_write: Option<handlers::discord_write_handler::Guest>,
    messages:      Option<handlers::messages_handler::Guest>,
+   composer:      Option<handlers::composer_handler::Guest>,
    commands:      Option<handlers::commands_handler::Guest>,
    arguments:     Option<handlers::arguments_handler::Guest>,
    suggestions:   Option<handlers::suggestions_handler::Guest>,
@@ -263,6 +266,7 @@ pub struct Exports {
    option_hints:  Option<handlers::option_suggestions_handler::Guest>,
    gif:           Option<handlers::gif_handler::Guest>,
    voice:         Option<handlers::voice_join_handler::Guest>,
+   role:          Option<handlers::role_handler::Guest>,
    account:       Option<handlers::account_handler::Guest>,
    place:         Option<handlers::place_handler::Guest>,
    gateway_send:  Option<handlers::gateway_send_handler::Guest>,
@@ -295,6 +299,7 @@ impl Exports {
          discord:       optional!(discord_handler),
          discord_write: optional!(discord_write_handler),
          messages:      optional!(messages_handler),
+         composer:      optional!(composer_handler),
          commands:      optional!(commands_handler),
          arguments:     optional!(arguments_handler),
          suggestions:   optional!(suggestions_handler),
@@ -302,6 +307,7 @@ impl Exports {
          option_hints:  optional!(option_suggestions_handler),
          gif:           optional!(gif_handler),
          voice:         optional!(voice_join_handler),
+         role:          optional!(role_handler),
          account:       optional!(account_handler),
          place:         optional!(place_handler),
          gateway_send:  optional!(gateway_send_handler),
@@ -830,6 +836,7 @@ impl Host {
          holds:    BTreeMap::new(),
          gif_handler:   false,
          voice_handler: false,
+         role_handler:  false,
          blocking: false,
          burst:    Duration::ZERO,
          cpu_at:   Duration::ZERO,
@@ -859,6 +866,7 @@ impl Host {
          }
          store.data_mut().gif_handler = instance.gif.is_some();
          store.data_mut().voice_handler = instance.voice_levels.is_some();
+         store.data_mut().role_handler = instance.role.is_some();
          session.start(Live { store, instance });
          *state = Lifecycle::Running {
             session: Arc::clone(&session),

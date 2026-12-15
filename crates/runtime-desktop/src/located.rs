@@ -266,6 +266,9 @@ pub static GPUI: Locator<Gpui> = Locator::new("locate::gpui::gpui", |ix| gpui::g
 #[cfg(any(x86_desktop, arm64_desktop))]
 pub static COMPOSER_INPUT: Locator<gpui::composer_input::ComposerInput> =
    Locator::new("gpui::composer_input", |ix| gpui::composer_input::locate(ix));
+#[cfg(any(x86_desktop, arm64_desktop))]
+pub static COMPOSER_TEXT: Locator<gpui::composer_input::ComposerText> =
+   Locator::new("gpui::composer_input::text", |ix| gpui::composer_input::text(ix));
 #[cfg(any(x86_desktop, target_os = "macos"))]
 pub static RICH_TEXT_FOCUS: Locator<gpui::composer_input::RichTextFocus> =
    Locator::new("gpui::composer_input::focus", |ix| gpui::composer_input::focus(ix));
@@ -456,6 +459,8 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
       &ACCESS_GATE,
       #[cfg(any(x86_desktop, arm64_desktop))]
       &COMPOSER_INPUT,
+      #[cfg(any(x86_desktop, arm64_desktop))]
+      &COMPOSER_TEXT,
       &TEXT_FIELDS,
       &ANIMATION_FRAME,
       #[cfg(any(x86_desktop, target_os = "macos"))]

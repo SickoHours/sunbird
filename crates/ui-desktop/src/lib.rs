@@ -12,6 +12,7 @@
 #[cfg(windows)] mod webview;
 #[cfg(windows)] pub use webview::alt_gr_down;
 #[cfg(windows)] mod windows;
+#[cfg(windows)] pub use windows::clipboard_text;
 
 use std::{
    path::PathBuf,
@@ -322,6 +323,22 @@ fn take_shortcut(shortcut: Shortcut) -> bool {
    SHORTCUT_HANDLER
       .get()
       .is_some_and(|handler| handler(shortcut))
+}
+
+#[cfg(windows)]
+static PASTE_HANDLER: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Sends Ctrl+V in Discord's window to `handler`, which returns whether it
+/// took the key so Discord never sees it. It runs on Discord's UI thread, so it
+/// must not wait. Only the first handler set counts.
+#[cfg(windows)]
+pub fn set_paste_handler(handler: fn() -> bool) {
+   let _ = PASTE_HANDLER.set(handler);
+}
+
+#[cfg(windows)]
+fn take_paste() -> bool {
+   PASTE_HANDLER.get().is_some_and(|handler| handler())
 }
 
 static TAKE_F1: AtomicBool = AtomicBool::new(false);
