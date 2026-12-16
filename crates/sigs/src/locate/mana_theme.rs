@@ -83,8 +83,14 @@ pub struct ManaTheme {
    pub size:          usize,
    /// `SemanticColors::get_mut(&mut self, name: &str) -> Option<&mut u32>`.
    pub get_mut:       usize,
-   /// `size_of::<SemanticColors>()` decoded from `get_mut`'s max token offset.
+   /// `size_of::<SemanticColors>()`, decoded from the size the tag-2
+   /// `Arc<SemanticColors>` frees. The struct ends past its last token: an
+   /// `f32` and a mode byte follow it, and a table cut short at the last token
+   /// leaves Discord reading whatever heap bytes lie beyond.
    pub colors_size:   usize,
+   /// Bytes of `SemanticColors` that hold `u32` color tokens, the max token
+   /// offset in `get_mut` plus 4. Only these may be rewritten.
+   pub tokens_size:   usize,
    /// Field and `Arc` payload offsets decoded from `drop_in_place` and `eq`.
    pub layout:        ManaThemeLayout,
 }
@@ -125,10 +131,12 @@ fn from_global(ix: &Index<'_>, global: Func<'_>, readers: &[usize]) -> Found<Man
    let sync_theme = locate_sync_theme(ix, set_global)?;
    let sync_pool = locate_sync_pool(ix, set_global, sync_theme, readers)?;
    let get_mut = locate_get_mut(ix)?;
-   let colors_size = decode_colors_size(ix, get_mut)?;
-   let (theme_ref, colors_ref, pre_filter) = decode_drop_layout(ix, drop_in_place, size)?;
+   let tokens_size = decode_tokens_size(ix, get_mut)?;
+   let (theme_ref, colors_ref, pre_filter, inner_drop) =
+      decode_drop_layout(ix, drop_in_place, size)?;
    let ((base_theme, arc_theme_colors, arc_colors_data, gradient_tag, gradient_none), eqs) =
       decode_eq_layout(ix, global, size)?;
+   let colors_size = decode_colors_size(ix, inner_drop, arc_colors_data, tokens_size)?;
    let pool_set = locate_pool_set(ix, set_global, sync_pool, &eqs).ok();
    Ok(ManaTheme {
       set_global,
@@ -139,6 +147,7 @@ fn from_global(ix: &Index<'_>, global: Func<'_>, readers: &[usize]) -> Found<Man
       size,
       get_mut,
       colors_size,
+      tokens_size,
       layout: ManaThemeLayout {
          theme_ref,
          colors_ref,
@@ -489,9 +498,10 @@ fn reads_color(steps: &[crate::index::Step], arg0: u8) -> bool {
    })
 }
 
-/// Decodes `size_of::<SemanticColors>()` from the largest 4-byte-aligned field
-/// offset added to `self` inside `SemanticColors::get_mut`.
-fn decode_colors_size(ix: &Index<'_>, get_mut: usize) -> Found<usize> {
+/// Decodes the bytes `SemanticColors` spends on color tokens from the largest
+/// 4-byte-aligned field offset added to `self` inside
+/// `SemanticColors::get_mut`.
+fn decode_tokens_size(ix: &Index<'_>, get_mut: usize) -> Found<usize> {
    let arg0 = ix
       .isa
       .arg(0)
@@ -517,7 +527,51 @@ fn decode_colors_size(ix: &Index<'_>, get_mut: usize) -> Found<usize> {
       .filter(|&off| off >= 0x400)
       .ok_or_else(|| format!("SemanticColors max token offset not found in {get_mut:#x}"))?;
 
-   Ok((max_off + 4).next_multiple_of(8))
+   Ok(max_off + 4)
+}
+
+/// Fields past the last token, an `f32` and a mode byte in 2.0.101321, fit
+/// well inside this many bytes.
+const COLORS_TAIL_MAX: usize = 0x40;
+
+/// Decodes `size_of::<SemanticColors>()` from
+/// `Arc::<SemanticColors>::drop_slow`, which `inner_drop` calls for a tag-2
+/// `SemanticColorsRef` and which passes `size_of::<ArcInner<SemanticColors>>()`
+/// to `__rust_dealloc` as its second argument, a constant. Of the constants any
+/// callee loads into that register, the one leaving between `tokens_size` and
+/// `tokens_size + COLORS_TAIL_MAX` bytes once the `ArcInner` header
+/// (`arc_colors_data`) is taken off is it; `Arc<Theme>` frees a whole `Theme`,
+/// too large to match.
+fn decode_colors_size(
+   ix: &Index<'_>,
+   inner_drop: usize,
+   arc_colors_data: usize,
+   tokens_size: usize,
+) -> Found<usize> {
+   let arg1 = ix
+      .isa
+      .arg(1)
+      .ok_or_else(|| "ISA has no arg1 register".to_owned())?;
+   let inner = ix.func(inner_drop)?;
+   let mut funcs = vec![inner_drop];
+   funcs.extend(inner.calls());
+   let mut sizes = Vec::new();
+   for addr in funcs {
+      let Ok(func) = ix.func(addr) else { continue };
+      sizes.extend(func.steps().iter().filter_map(|step| {
+         let Op::Imm { reg, value } = step.op else {
+            return None;
+         };
+         let size = usize::try_from(value).ok()?.checked_sub(arc_colors_data)?;
+         (reg == arg1
+            && size.is_multiple_of(8)
+            && (tokens_size..tokens_size + COLORS_TAIL_MAX).contains(&size))
+         .then_some(size)
+      }));
+   }
+   sizes.sort_unstable();
+   sizes.dedup();
+   one("SemanticColors size", &sizes)
 }
 
 /// Tracks registers and stack spill slots holding `arg0` through a small
@@ -559,12 +613,13 @@ fn collect_self_regs(
 }
 
 /// Decodes `(theme_ref, colors_ref, pre_filter)` offsets from
-/// `drop_in_place::<ManaTheme>` and its tail-called inner drop helper.
+/// `drop_in_place::<ManaTheme>` and its tail-called inner drop helper, which it
+/// returns as well.
 fn decode_drop_layout(
    ix: &Index<'_>,
    drop_in_place: usize,
    size: usize,
-) -> Found<(usize, usize, usize)> {
+) -> Found<(usize, usize, usize, usize)> {
    let arg0 = ix
       .isa
       .arg(0)
@@ -650,7 +705,12 @@ fn decode_drop_layout(
       })
       .ok_or_else(|| format!("ManaTheme::pre_filter offset not found in {inner_addr:#x}"))?;
 
-   Ok((theme_ref, colors_ref, colors_ref + pre_filter_rel))
+   Ok((
+      theme_ref,
+      colors_ref,
+      colors_ref + pre_filter_rel,
+      inner_addr,
+   ))
 }
 
 /// Locates the `fn(&mut gpui::App)` sync helper that every caller of
@@ -1798,4 +1858,37 @@ fn find_arm64_quads_offset(ix: &Index<'_>, func: Func<'_>) -> Option<usize> {
       }
    }
    None
+}
+
+#[cfg(test)]
+mod tests {
+   use super::decode_colors_size;
+   use crate::index::test_image::{
+      BASE,
+      arm64,
+   };
+
+   const RET: u32 = 0xD65F_03C0;
+   /// `mov w1, #imm`, `__rust_dealloc`'s size argument.
+   const fn mov_w1(imm: u32) -> u32 {
+      0x5280_0001 | (imm << 5)
+   }
+
+   #[test]
+   fn the_colors_size_is_what_arc_semantic_colors_frees() {
+      // `Arc<Theme>` frees 0xc38 bytes, `Arc<SemanticColors>` 0xbd8 (a 0x10
+      // header and 0xbc8 of colors), both 8-aligned (`mov w2, #8`).
+      let words = [mov_w1(0xC38), 0x5280_0102, mov_w1(0xBD8), 0x5280_0102, RET];
+      // The last token ends at 0xbc0, short of the struct's last 8 bytes.
+      assert_eq!(
+         arm64(&words, |ix| decode_colors_size(ix, BASE, 0x10, 0xBC0)),
+         Ok(0xBC8)
+      );
+   }
+
+   #[test]
+   fn no_freed_size_near_the_tokens_is_an_error() {
+      let words = [mov_w1(0xC38), 0x5280_0102, RET];
+      assert!(arm64(&words, |ix| decode_colors_size(ix, BASE, 0x10, 0xBC0)).is_err());
+   }
 }

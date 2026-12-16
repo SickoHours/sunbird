@@ -1454,7 +1454,7 @@ pub const LOCATORS: &[Locator] = &[
          mana_theme::mana_theme(ix).and_then(|found| {
             Ok(format!(
                "set_global {}, pool {:#x}, pool_set {}, sync {:#x}, drop {:#x}, size {:#x}, \
-                get_mut {:#x}, colors {:#x}, {:x?}",
+                get_mut {:#x}, colors {:#x}, tokens {:#x}, {:x?}",
                hookable(ix, found.set_global)?,
                found.sync_pool,
                match found.pool_set {
@@ -1466,6 +1466,7 @@ pub const LOCATORS: &[Locator] = &[
                found.size,
                found.get_mut,
                found.colors_size,
+               found.tokens_size,
                found.layout,
             ))
          })

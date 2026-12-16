@@ -77,7 +77,11 @@ struct Hooks {
    drop_in_place:   DropInPlaceFn,
    get_mut:         GetMutFn,
    size:            usize,
+   /// `size_of::<SemanticColors>()`, the bytes every copied table carries.
    colors_size:     usize,
+   /// Leading bytes of `SemanticColors` holding `u32` color tokens. The fields
+   /// after them stay as Discord wrote them.
+   tokens_size:     usize,
    layout:          ManaThemeLayout,
    /// Harmless static placeholder installed into `BaseSnapshot`'s tag-0 slot
    /// so snapshotting never allocates or leaks a color table on Discord theme
@@ -367,9 +371,16 @@ fn validate_get_mut(get_mut: GetMutFn, colors_size: usize) -> bool {
    before_ok && after_ok
 }
 
-const fn layout_within_bounds(size: usize, colors_size: usize, layout: ManaThemeLayout) -> bool {
+const fn layout_within_bounds(
+   size: usize,
+   colors_size: usize,
+   tokens_size: usize,
+   layout: ManaThemeLayout,
+) -> bool {
    size >= 0x30
-      && colors_size >= 0x400
+      && tokens_size >= 0x400
+      && tokens_size.is_multiple_of(4)
+      && tokens_size <= colors_size
       && colors_size.is_multiple_of(8)
       && layout.theme_ref + 16 <= size
       && layout.colors_ref + 16 <= size
@@ -388,12 +399,18 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
          return;
       },
    };
-   if !layout_within_bounds(found.size, found.colors_size, found.layout) {
+   if !layout_within_bounds(
+      found.size,
+      found.colors_size,
+      found.tokens_size,
+      found.layout,
+   ) {
       log::warn!(
-         "mana theme: decoded layout out of bounds (size {:#x}, colors {:#x}, {:?}), semantic \
-          themes disabled",
+         "mana theme: decoded layout out of bounds (size {:#x}, colors {:#x}, tokens {:#x}, \
+          {:?}), semantic themes disabled",
          found.size,
          found.colors_size,
+         found.tokens_size,
          found.layout
       );
       return;
@@ -447,6 +464,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
       get_mut,
       size: found.size,
       colors_size: found.colors_size,
+      tokens_size: found.tokens_size,
       layout: found.layout,
       dummy_colors,
    });
@@ -1391,9 +1409,7 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
          // changes. A table one bit off in every color repaints this frame
          // like a color edit, and the next flush installs the real one.
          let mut nudged = colors;
-         for word in &mut nudged.words {
-            *word ^= 0x0000_0001_0000_0001;
-         }
+         nudge_tokens(&mut nudged, hooks.tokens_size);
          let theme = make_patched_theme(hooks, &mut state, &base_raw, &nudged);
          state.flushed_radius_bits = radius_bits;
          state.repaint = false;
@@ -1700,7 +1716,20 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
    }
 }
 
-/// Copies the `SemanticColors` table out of `incoming`'s `SemanticColorsRef`.
+/// Flips the low bit of every color token in `table`'s first `tokens_size`
+/// bytes, leaving the non-token fields after them untouched: the trailing
+/// mode byte picks how Discord draws some colors, status dots among them.
+fn nudge_tokens(table: &mut AlignedBuf, tokens_size: usize) {
+   let bytes = table.as_bytes_mut();
+   let end = tokens_size.min(bytes.len());
+   for token in bytes[..end].as_chunks_mut::<4>().0 {
+      *token = (u32::from_ne_bytes(*token) ^ 1).to_ne_bytes();
+   }
+}
+
+/// Copies the whole `SemanticColors` struct out of `incoming`'s
+/// `SemanticColorsRef`, the fields past the last token included, so tables
+/// built from the copy read back like Discord's own.
 fn read_semantic_colors(hooks: &Hooks, incoming: &[u8]) -> Option<AlignedBuf> {
    let tag = read_u64(incoming, hooks.layout.colors_ref);
    let ptr = read_usize(incoming, hooks.layout.colors_ref + 8);
@@ -1936,6 +1965,7 @@ pub(crate) mod tests {
       flush_pending_inner,
       handle_set_global,
       load_persisted,
+      nudge_tokens,
       patch_window_theme,
       poll_watched_once,
       publish_watch,
@@ -2003,6 +2033,7 @@ pub(crate) mod tests {
          get_mut,
          size: 56,
          colors_size: COLORS,
+         tokens_size: COLORS,
          layout: ManaThemeLayout {
             theme_ref:        0,
             colors_ref:       16,
@@ -2044,6 +2075,25 @@ pub(crate) mod tests {
       STATE.lock().unwrap_or_else(PoisonError::into_inner).base = None;
       set_css("");
       reset_for_test();
+   }
+
+   #[test]
+   fn a_repaint_nudge_leaves_the_fields_past_the_tokens_alone() {
+      // Two tokens, then `SemanticColors`' trailing `f32` 1.0 and mode byte.
+      let mut bytes = Vec::new();
+      for word in [0xFF11_2233_u32, 0xFF44_5566, 1.0_f32.to_bits(), 1] {
+         bytes.extend_from_slice(&word.to_ne_bytes());
+      }
+      let mut table = AlignedBuf::from_bytes(&bytes);
+      nudge_tokens(&mut table, 8);
+      let words = table
+         .as_bytes()
+         .as_chunks::<4>()
+         .0
+         .iter()
+         .map(|&word| u32::from_ne_bytes(word))
+         .collect::<Vec<_>>();
+      assert_eq!(words, [0xFF11_2232, 0xFF44_5567, 1.0_f32.to_bits(), 1]);
    }
 
    #[test]
