@@ -40,6 +40,10 @@ pub struct FolderGrid {
    /// `BlobMask::layer(out: &mut BlobMask, self: &mut BlobMask, layer:
    /// &Layer) -> out`, moving `self` into `out`.
    pub layer:     usize,
+   /// `fn(out, self: &mut BlobMask, &Location) -> out`, wrapping the mask the
+   /// grid built into the element it returns. `None` where the grid returns
+   /// the mask itself, for the layer to go on that.
+   pub wrap:      Option<usize>,
    /// Integer arguments [`Self::grid`] takes, from the highest stack slot it
    /// reads. A float counts only where Win64 gives it a slot.
    pub args:      Option<usize>,
@@ -236,6 +240,7 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
       grid,
       args: crate::locate::stack_arity(ix, &ix.func(grid)?),
       layer,
+      wrap: wrap(ix, grid, layer)?,
       mask_size,
       layout,
       source: source_from_str(ix, img_new, layout.source)?,
@@ -351,6 +356,40 @@ fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
             found.len()
          ))
       },
+   }
+}
+
+/// The call `grid` hands its own return slot, a mask in its frame and a
+/// static `Location`: a `#[track_caller]` wrap of the mask into the element
+/// it returns. 2.0.101321 wraps there while a folder opens, and in a builder
+/// it hands the slot to otherwise, with the same wrap.
+fn wrap(ix: &Index<'_>, grid: usize, layer: usize) -> Found<Option<usize>> {
+   let isa = ix.isa;
+   let (Some(out), Some(this), Some(at)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
+      return Err("no registers for a wrap".to_owned());
+   };
+   let steps = ix.func(grid)?.flat_steps();
+   let mut forwards = Vec::with_capacity(steps.len());
+   flow::follow(isa, &steps, out, |step, holds| {
+      forwards.push(matches!(step.op, Op::Call(_)) && holds(out));
+   });
+   let mut wraps = Vec::new();
+   flow::walk(isa, &steps, |index, step, regs| {
+      let val = |reg: Reg| regs[usize::from(reg)];
+      if let Op::Call(callee) = step.op
+         && callee != layer
+         && forwards.get(index) == Some(&true)
+         && matches!((val(this), val(at)), (Val::Stack(_), Val::Addr(_)))
+      {
+         wraps.push(callee);
+      }
+   });
+   wraps.sort_unstable();
+   wraps.dedup();
+   match wraps[..] {
+      [] => Ok(None),
+      [wrap] => Ok(Some(wrap)),
+      _ => Err(format!("{grid:#x} wraps its mask with {} calls", wraps.len())),
    }
 }
 

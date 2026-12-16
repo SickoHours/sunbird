@@ -1603,12 +1603,13 @@ pub const LOCATORS: &[Locator] = &[
          let found = folder_icon::folder_grid(ix, img.new)?;
          let id = found.check(ix.isa, || Ok(scale_fade::scale_fade(ix)?.layout))?;
          Ok(format!(
-            "grid {} (args {:?}), layer {:#x} (mask {:#x}), source {:#x}, folder id {:#x}, {:x?}, \
-             {:x?}",
+            "grid {} (args {:?}), layer {:#x} (mask {:#x}), wrap {:x?}, source {:#x}, folder id \
+             {:#x}, {:x?}, {:x?}",
             hookable(ix, found.grid)?,
             found.args,
             found.layer,
             found.mask_size,
+            found.wrap,
             found.source,
             found.folder_id,
             found.layout,
